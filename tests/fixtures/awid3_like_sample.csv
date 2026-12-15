@@ -1,0 +1,10 @@
+code,features,label,split
+1,"{""frame.len"": 120, ""wlan.fc.type_subtype"": 8, ""wlan.ssid"": ""TestNet""}",normal,train
+1,"{""frame.len"": 120, ""wlan.fc.type_subtype"": 8, ""wlan.ssid"": ""TestNet""}",normal,train
+2,"{""frame.len"": 60, ""wlan.fc.type_subtype"": 12}",Deauth,test
+3,"{""frame.len"": 200, ""wlan.fc.type_subtype"": 8}",Evil_Twin,test
+4,"{""frame.len"": 180, ""wlan.fc.type_subtype"": 8}",Rogue_AP,test
+5,"{""frame.len"": 90, ""wlan.fc.type_subtype"": 10}",Disas,test
+6,"{""frame.len"": 95, ""wlan.fc.type_subtype"": 0}",(Re)Assoc,test
+7,"{""frame.len"": ""?"", ""wlan.fc.type_subtype"": 8}",normal,train
+?,{""frame.len"": 100},normal,train

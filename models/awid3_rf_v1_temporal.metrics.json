@@ -1,0 +1,133 @@
+{
+  "rows": 346721,
+  "class_counts": {
+    "Normal": 312000,
+    "Deauth": 14689,
+    "Disas": 17239,
+    "(Re)Assoc": 1226,
+    "RogueAP": 313,
+    "Evil_Twin": 1254
+  },
+  "accuracy": 0.9779967178221106,
+  "balanced_accuracy": 0.9141939055075747,
+  "macro_f1": 0.9264859475474188,
+  "weighted_f1": 0.9759217978238857,
+  "per_class": {
+    "Normal": {
+      "precision": 0.9810752552826597,
+      "recall": 0.9992660256410256,
+      "f1-score": 0.990087093214351,
+      "support": 312000
+    },
+    "Deauth": {
+      "precision": 0.8726957938690294,
+      "recall": 0.5833616992307169,
+      "f1-score": 0.699281867145422,
+      "support": 14689
+    },
+    "Disas": {
+      "precision": 0.9900315769921367,
+      "recall": 0.9275480016242241,
+      "f1-score": 0.9577717879604672,
+      "support": 17239
+    },
+    "(Re)Assoc": {
+      "precision": 0.9942481511914544,
+      "recall": 0.9869494290375204,
+      "f1-score": 0.9905853458862055,
+      "support": 1226
+    },
+    "RogueAP": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 313
+    },
+    "Evil_Twin": {
+      "precision": 0.8628133704735376,
+      "recall": 0.9880382775119617,
+      "f1-score": 0.9211895910780669,
+      "support": 1254
+    }
+  },
+  "confusion_matrix": [
+    [
+      311771,
+      1,
+      26,
+      7,
+      0,
+      195
+    ],
+    [
+      5997,
+      8569,
+      121,
+      0,
+      0,
+      2
+    ],
+    [
+      0,
+      1249,
+      15990,
+      0,
+      0,
+      0
+    ],
+    [
+      16,
+      0,
+      0,
+      1210,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      313,
+      0
+    ],
+    [
+      1,
+      0,
+      14,
+      0,
+      0,
+      1239
+    ]
+  ],
+  "class_order": [
+    "Normal",
+    "Deauth",
+    "Disas",
+    "(Re)Assoc",
+    "RogueAP",
+    "Evil_Twin"
+  ],
+  "majority_baseline_accuracy": 0.8998589644123085,
+  "roc_auc_ovr_macro": 0.9992443713616606,
+  "elapsed_seconds": 134.2,
+  "train_rows": 546450,
+  "features": [
+    "frame.len",
+    "frame.time_delta",
+    "frame.time_delta_displayed",
+    "radiotap.dbm_antsignal",
+    "radiotap.datarate",
+    "wlan.duration",
+    "wlan.fc.protected",
+    "wlan.fc.pwrmgt",
+    "wlan.fc.type",
+    "wlan.fc.retry",
+    "wlan.fc.subtype",
+    "wlan_radio.duration",
+    "wlan_radio.data_rate",
+    "wlan_radio.signal_dbm",
+    "wlan_radio.phy"
+  ],
+  "dropped_features": []
+}

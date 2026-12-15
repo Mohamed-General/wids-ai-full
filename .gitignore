@@ -1,0 +1,44 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- secrets / local config ---
+.env
+.env.*
+!.env.example
+kaggle.json
+.kaggle/
+
+# --- databases & logs ---
+*.db
+*.sqlite
+*.sqlite3
+logs/
+reports/*.json
+reports/*.md
+!reports/.gitkeep
+
+# --- datasets & captured traffic (may contain real MAC addresses) ---
+datasets/*.csv
+datasets/*.pcap
+datasets/*.pcapng
+datasets/*.arff
+*.pcap
+*.pcapng
+!tests/fixtures/**/*.pcap
+
+# --- trained model artifacts ---
+models/*.joblib
+models/*.pkl
+models/*.onnx
+models/artifacts/
+
+# --- OS / editor noise ---
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.log

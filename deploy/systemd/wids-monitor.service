@@ -1,0 +1,22 @@
+[Unit]
+Description=WIDS AI live capture (monitor mode, passive)
+After=network-online.target wids-api.service
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+# Capture needs CAP_NET_RAW/CAP_NET_ADMIN, so this unit is root.
+User=root
+WorkingDirectory=__APP_DIR__
+Environment=WIDS_CAPTURE_IFACE=wlan0
+Environment=WIDS_API_PORT=8000
+EnvironmentFile=-/etc/default/wids
+# Puts the interface in monitor mode and tunes the channel before TShark starts.
+ExecStartPre=/usr/local/sbin/wids-monitor-mode
+ExecStart=__APP_DIR__/.venv/bin/python scripts/live_monitor.py --iface ${WIDS_CAPTURE_IFACE} --api http://127.0.0.1:${WIDS_API_PORT} --post --analyze
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

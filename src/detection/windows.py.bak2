@@ -1,0 +1,420 @@
+"""Turn frame-level predictions into time-window alerts.
+
+The detector classifies single 802.11 frames. An alert, however, describes a
+*burst* of behaviour: a handful of isolated frames classified as ``Deauth`` is
+noise, while hundreds in five seconds is an attack. This module is the bridge.
+
+Design rules:
+
+* A window fires only when the number of predicted attack frames reaches an
+  explicit threshold. Thresholds are absolute counts per window, derived from
+  measured AWID3 bursts (see ``DEFAULT_RULES``), not from a share of traffic:
+  management attacks are a small minority of frames even during an attack.
+* At most one alert is emitted per window. When two rules fire together the
+  stronger signal wins, so one burst is not reported as two incidents.
+* MAC/BSSID/SSID/channel/RSSI come from the actual frames in the window. If a
+  window has no usable BSSID the alert is skipped rather than invented.
+* ``frames`` in the payload is the number of *predicted attack* frames; the
+  total window size is stated in the rule text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Final, Iterable
+
+import numpy as np
+import pandas as pd
+
+from ai_agent.schemas import normalize_mac
+from detection.features import CLASS_NAMES
+
+#: Map an alert type back to the classes that can produce it.
+_RULE_CLASSES: Final[dict[str, tuple[str, ...]]] = {
+    "deauth": ("Deauth",),
+    "auth_anomaly": ("Disas", "(Re)Assoc"),
+    "evil_twin": ("Evil_Twin",),
+    "rogue_ap": ("RogueAP",),
+}
+
+
+@dataclass(frozen=True)
+class WindowRule:
+    """One alert type, its predicted-frame count, and its confidence floor."""
+
+    alert_type: str
+    min_frames: int
+    min_confidence: float = 0.5
+    min_rssi: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.alert_type not in _RULE_CLASSES:
+            raise ValueError(f"unknown alert type: {self.alert_type}")
+        if self.min_frames < 1:
+            raise ValueError("min_frames must be positive")
+        if not 0.0 <= self.min_confidence <= 1.0:
+            raise ValueError("min_confidence must be between 0 and 1")
+        if self.min_rssi is not None and not -120 <= self.min_rssi <= 0:
+            raise ValueError("min_rssi must be between -120 and 0 dBm")
+
+    @property
+    def classes(self) -> tuple[str, ...]:
+        return _RULE_CLASSES[self.alert_type]
+
+
+#: Absolute minimum predicted attack frames per window. Derived from held-out
+#: AWID3 chunks: deauth ~750/5 s, disas ~2,250/5 s, evil twin ~20/5 s,
+#: rogue AP ~19/5 s, while cross-class false positives stayed below 20/5 s.
+#:
+#: ``rogue_ap`` uses a lower confidence floor because a real beacon test on the
+#: ESP32 produced stable 0.39 probabilities across 12/12 windows, while normal
+#: traffic produced no rogue_ap frames. Thresholds are per rule so lowering one
+#: signal cannot weaken the others.
+DEFAULT_RULES: Final[tuple[WindowRule, ...]] = (
+    WindowRule("deauth", 60),
+    WindowRule("auth_anomaly", 60),
+    WindowRule("evil_twin", 15),
+    WindowRule("rogue_ap", 30, 0.50, -80),
+)
+
+
+@dataclass(frozen=True)
+class WindowAlert:
+    """A validated candidate alert, ready for ``POST /api/alerts``."""
+
+    alert_id: str
+    attack_type: str
+    timestamp: datetime
+    window_seconds: int
+    frames: int
+    total_frames: int
+    share: float
+    confidence: float
+    severity: str
+    ssid: str | None
+    bssid: str
+    source_mac: str
+    destination_mac: str
+    channel: int | None
+    rssi_dbm: int | None
+    rule: str
+    source_file: str
+
+    def to_payload(self, model_name: str, source: str = "replay") -> dict[str, object]:
+        """Shape used by ``AlertIn`` (evidence only, no ground-truth label)."""
+        return {
+            "alert_id": self.alert_id,
+            "timestamp": self.timestamp.isoformat(),
+            "attack_type": self.attack_type,
+            "severity": self.severity,
+            "ssid": self.ssid,
+            "bssid": self.bssid,
+            "source_mac": self.source_mac,
+            "destination_mac": self.destination_mac,
+            "channel": self.channel,
+            "rssi_dbm": self.rssi_dbm,
+            "frames": self.frames,
+            "window_seconds": self.window_seconds,
+            "rule": self.rule,
+            "model_name": model_name,
+            "model_probability": round(self.confidence, 4),
+            "source": source,
+        }
+
+
+def _build_rules(rules: Iterable[WindowRule | str] = ()) -> list[WindowRule]:
+    """Expand bare alert-type names to the default thresholds."""
+    defaults = {rule.alert_type: rule for rule in DEFAULT_RULES}
+    parsed: list[WindowRule] = []
+    for rule in rules:
+        if isinstance(rule, str):
+            default = defaults[rule]
+            parsed.append(WindowRule(default.alert_type, default.min_frames, default.min_confidence))
+        else:
+            parsed.append(rule)
+    return parsed
+
+
+def _severity(predicted: int, confidence: float = 1.0) -> str:
+    if confidence < 0.5:
+        return "low"
+    if predicted >= 1000:
+        return "critical"
+    if predicted >= 100:
+        return "high"
+    return "medium"
+
+
+def _is_unicast(mac: str) -> bool:
+    """Reject multicast/broadcast addresses (first octet has the low bit set)."""
+    try:
+        return int(mac.split(":", 1)[0], 16) & 0x01 == 0
+    except (ValueError, IndexError):
+        return False
+
+
+def _anchor(
+    attack_rows: pd.DataFrame,
+) -> tuple[str, str, str, str | None] | None:
+    """Pick one coherent (source, destination, BSSID, SSID) from real frames.
+
+    Columns are never combined independently: that produced a "source" that was
+    broadcast while the frames carrying it had a different transmitter. Instead
+    the most common *tuple* wins, preferring tuples whose transmitter is unicast.
+    """
+    tuples: list[tuple[str, str, str | None, str | None]] = []
+    for values in attack_rows.to_dict("records"):
+        try:
+            source = normalize_mac(str(values.get("wlan.ta", "")))
+            destination = normalize_mac(str(values.get("wlan.ra", "")))
+        except ValueError:
+            continue
+        raw_bssid = str(values.get("wlan.bssid", "") or "")
+        try:
+            bssid = normalize_mac(raw_bssid) if raw_bssid.lower() not in {"", "nan", "none"} else None
+        except ValueError:
+            bssid = None
+        if bssid is not None and not _is_unicast(bssid):
+            bssid = None
+        raw_ssid = str(values.get("wlan.ssid", "") or "")
+        ssid = raw_ssid if raw_ssid and raw_ssid.lower() != "nan" else None
+        tuples.append((source, destination, bssid, ssid))
+
+    if not tuples:
+        return None
+
+    preferred = [
+        item
+        for item in tuples
+        if _is_unicast(item[0]) and item[2] is not None and _is_unicast(item[2])
+    ]
+    pool = preferred or [item for item in tuples if item[2] is not None] or tuples
+    best = max(set(pool), key=pool.count)
+    source, destination, bssid, ssid = best
+
+    usable_bssid = bssid
+    if usable_bssid is None:
+        # No BSSID in any frame of the window: do not guess one.
+        return None
+    return source, destination, usable_bssid, (ssid[:32] if ssid else None)
+
+
+def _modal_int(series: pd.Series, *, minimum: int, maximum: int) -> int | None:
+    numbers = pd.to_numeric(series, errors="coerce").dropna()
+    numbers = numbers[(numbers >= minimum) & (numbers <= maximum)]
+    if numbers.empty:
+        return None
+    return int(numbers.mode().iloc[0])
+
+
+def _median_int(series: pd.Series, *, minimum: int, maximum: int) -> int | None:
+    numbers = pd.to_numeric(series, errors="coerce").dropna()
+    numbers = numbers[(numbers >= minimum) & (numbers <= maximum)]
+    if numbers.empty:
+        return None
+    return int(round(float(numbers.median())))
+
+
+def _alert_id(attack_type: str, window_start: int, source_file: str) -> str:
+    digest = hashlib.sha1(f"{source_file}:{window_start}:{attack_type}".encode()).hexdigest()[:8]
+    return f"ALT-{window_start}-{attack_type.replace('_', '')}-{digest}"
+
+
+def build_window_alerts(
+    frame: pd.DataFrame,
+    predicted: np.ndarray,
+    probabilities: np.ndarray,
+    *,
+    source_file: str = "",
+    window_seconds: int = 5,
+    min_confidence: float = 0.5,
+    rules: Iterable[WindowRule | str] = DEFAULT_RULES,
+    max_alerts: int | None = None,
+) -> tuple[list[WindowAlert], int]:
+    """Aggregate frame predictions into alerts.
+
+    Returns the alerts and the number of windows skipped because they had no
+    usable BSSID (so the caller can report that honestly).
+    """
+    if window_seconds < 1:
+        raise ValueError("window_seconds must be positive")
+    if "frame.time_epoch" not in frame.columns:
+        return [], 0
+
+    timestamps = pd.to_numeric(frame["frame.time_epoch"], errors="coerce")
+    confidence = probabilities.max(axis=1)
+    labels = np.array([CLASS_NAMES[int(index)] for index in predicted], dtype=object)
+
+    active_rules = _build_rules(rules)
+    floor = min([min_confidence, *(rule.min_confidence for rule in active_rules)])
+
+    work = frame.copy()
+    work["__ts"] = timestamps
+    work["__label"] = labels
+    work["__conf"] = confidence
+    work = work[work["__ts"].notna() & (work["__conf"] >= floor)]
+    if work.empty:
+        return [], 0
+
+    work["__window"] = (work["__ts"].astype("int64") // window_seconds) * window_seconds
+    alerts: list[WindowAlert] = []
+    skipped = 0
+
+    for window_start, group in work.groupby("__window", sort=True):
+        total = int(len(group))
+
+        firing: list[tuple[float, WindowRule, int, pd.DataFrame]] = []
+        for rule in active_rules:
+            eligible = group[group["__label"].isin(rule.classes) & (group["__conf"] >= rule.min_confidence)]
+            predicted_count = int(len(eligible))
+            if predicted_count >= rule.min_frames:
+                firing.append((predicted_count / rule.min_frames, rule, predicted_count, eligible))
+        if not firing:
+            continue
+
+        # Strongest signal wins: one burst must not become two incidents.
+        firing.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        _, rule, predicted_count, attack_rows = firing[0]
+        anchor = _anchor(attack_rows)
+        if anchor is None:
+            skipped += 1
+            continue
+        source_mac, destination_mac, bssid, ssid = anchor
+
+        channel = _modal_int(group.get("wlan_radio.channel", pd.Series(dtype=float)), minimum=0, maximum=300)
+        rssi = _median_int(attack_rows.get("wlan_radio.signal_dbm", pd.Series(dtype=float)), minimum=-120, maximum=0)
+        if rssi is None:
+            rssi = _median_int(attack_rows.get("radiotap.dbm_antsignal", pd.Series(dtype=float)), minimum=-120, maximum=0)
+        if rule.min_rssi is not None and rssi is not None and rssi < rule.min_rssi:
+            continue
+
+        share = predicted_count / total if total else 0.0
+        mean_confidence = float(attack_rows["__conf"].mean())
+        classes_text = " + ".join(rule.classes)
+        rule_text = (
+            f"RandomForest: {predicted_count:,} {classes_text} frames of {total:,} "
+            f"({share:.1%}) in {window_seconds}s (threshold {rule.min_frames}, "
+            f"mean confidence {mean_confidence:.2f})"
+        )
+
+        alerts.append(
+            WindowAlert(
+                alert_id=_alert_id(rule.alert_type, int(window_start), source_file),
+                attack_type=rule.alert_type,
+                timestamp=datetime.fromtimestamp(int(window_start), tz=timezone.utc),
+                window_seconds=window_seconds,
+                frames=predicted_count,
+                total_frames=total,
+                share=round(share, 4),
+                confidence=round(mean_confidence, 4),
+                severity=_severity(predicted_count, mean_confidence),
+                ssid=ssid,
+                bssid=bssid,
+                source_mac=source_mac,
+                destination_mac=destination_mac,
+                channel=channel,
+                rssi_dbm=rssi,
+                rule=rule_text[:200],
+                source_file=source_file,
+            )
+        )
+        if max_alerts is not None and len(alerts) >= max_alerts:
+            break
+
+    return alerts, skipped
+
+#: Minimum management subtype-12 frames in one window for the deterministic
+#: deauth rule. The controlled ESP32 run produced 87-642 per 5 s, while idle
+#: captures produced none; 20 leaves room for retries without firing on noise.
+MIN_PROTOCOL_DEAUTH_FRAMES: Final[int] = 50
+
+
+def _numeric_column(frame: pd.DataFrame, name: str) -> pd.Series:
+    """Return a numeric column, or an all-NaN one when the field is absent."""
+    if name not in frame.columns:
+        return pd.Series(np.nan, index=frame.index, dtype=float)
+    return pd.to_numeric(frame[name], errors="coerce")
+
+
+def build_protocol_deauth_alerts(
+    frame: pd.DataFrame,
+    *,
+    source_file: str = "",
+    window_seconds: int = 5,
+    min_deauth_frames: int = MIN_PROTOCOL_DEAUTH_FRAMES,
+) -> list[WindowAlert]:
+    """Detect deauthentication from the protocol fact, independently of the model.
+
+    The AWID3 model was trained on a different capture setup and labelled the
+    ESP32's subtype-12 frames as Normal/RogueAP. This rule counts management
+    subtype 12 directly, so it still fires when the model does not. It reports
+    confidence ``0.0`` and says "no model probability" in the rule text: a
+    protocol rule must never pretend to be a model score.
+    """
+    if window_seconds < 1:
+        raise ValueError("window_seconds must be positive")
+    if min_deauth_frames < 1:
+        raise ValueError("min_deauth_frames must be positive")
+    if "frame.time_epoch" not in frame.columns:
+        return []
+
+    timestamps = pd.to_numeric(frame["frame.time_epoch"], errors="coerce")
+    frame_type = _numeric_column(frame, "wlan.fc.type")
+    subtype = _numeric_column(frame, "wlan.fc.subtype")
+    mask = (frame_type == 0) & (subtype == 12) & timestamps.notna()
+    if not bool(mask.any()):
+        return []
+
+    rows = frame[mask].copy()
+    rows["__ts"] = timestamps[mask]
+    rows["__window"] = (rows["__ts"].astype("int64") // window_seconds) * window_seconds
+    window_totals = (
+        timestamps.dropna().astype("int64") // window_seconds * window_seconds
+    ).value_counts()
+
+    alerts: list[WindowAlert] = []
+    for window_start, group in rows.groupby("__window", sort=True):
+        count = int(len(group))
+        if count < min_deauth_frames:
+            continue
+        anchor = _anchor(group)
+        if anchor is None:
+            continue
+        source_mac, destination_mac, bssid, ssid = anchor
+        total = int(window_totals.get(int(window_start), count))
+        channel = _modal_int(group.get("wlan_radio.channel", pd.Series(dtype=float)), minimum=0, maximum=300)
+        rssi = _median_int(group.get("wlan_radio.signal_dbm", pd.Series(dtype=float)), minimum=-120, maximum=0)
+        if rssi is None:
+            rssi = _median_int(group.get("radiotap.dbm_antsignal", pd.Series(dtype=float)), minimum=-120, maximum=0)
+        reasons = _numeric_column(group, "wlan.fixed.reason_code").dropna()
+        reason_text = f", reason {int(reasons.mode().iloc[0])}" if not reasons.empty else ""
+        share = count / total if total else 0.0
+        rule_text = (
+            f"Protocol: {count:,} deauthentication frames (subtype 12{reason_text}) "
+            f"of {total:,} in {window_seconds}s (threshold {min_deauth_frames}; "
+            "deterministic rule, no model probability)"
+        )
+        alerts.append(
+            WindowAlert(
+                alert_id=_alert_id("deauth", int(window_start), source_file),
+                attack_type="deauth",
+                timestamp=datetime.fromtimestamp(int(window_start), tz=timezone.utc),
+                window_seconds=window_seconds,
+                frames=count,
+                total_frames=total,
+                share=round(share, 4),
+                confidence=0.0,
+                severity=_severity(count),
+                ssid=ssid,
+                bssid=bssid,
+                source_mac=source_mac,
+                destination_mac=destination_mac,
+                channel=channel,
+                rssi_dbm=rssi,
+                rule=rule_text[:200],
+                source_file=source_file,
+            )
+        )
+    return alerts

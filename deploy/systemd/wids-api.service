@@ -1,0 +1,20 @@
+[Unit]
+Description=WIDS AI API and dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The operator chose to run the stack as root (sudo). This is required only for
+# convenience: the API itself does not capture. Prefer User=kali plus a sudoers
+# rule for `systemctl start/stop wids-monitor` if you want least privilege.
+User=root
+WorkingDirectory=__APP_DIR__
+Environment=WIDS_API_HOST=0.0.0.0
+Environment=WIDS_API_PORT=8000
+EnvironmentFile=-/etc/default/wids
+ExecStart=__APP_DIR__/.venv/bin/uvicorn backend.main:app --host ${WIDS_API_HOST} --port ${WIDS_API_PORT}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

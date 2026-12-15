@@ -1,0 +1,1371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="Passive Wi-Fi intrusion detection console: alert triage, evidence and bilingual LLM analyst reports." />
+<title>wids-ai — passive monitor</title>
+<style>
+  /* ============================================================
+     WIDS-AI console — TUI-inspired single page
+     Palette: wifit3-like dark surface + purple selection,
+     semantic severity colors (never color alone: label + glyph).
+     ============================================================ */
+  :root {
+    --bg:        #14141c;
+    --surface:   #1b1b26;
+    --surface-2: #20202e;
+    --border:    #33334a;
+    --border-hi: #4b4b6b;
+    --text:      #e8e8f2;
+    --text-dim:  #a9a9c4;
+    --text-mute: #9494b0;
+    --purple:    #a78bfa;
+    --purple-dim:#6d5bd0;
+    --green:     #2ee66b;
+    --red:       #ff5c6c;
+    --amber:     #ffb020;
+    --cyan:      #4cc9f0;
+    --orange:    #ff8f4d;
+    --radius: 4px;
+    --mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "DejaVu Sans Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 600px at 15% -10%, #1c1c2a 0%, transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* focus visibility is never removed */
+  :focus-visible {
+    outline: 2px solid var(--purple);
+    outline-offset: 2px;
+  }
+
+  .app {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    max-width: 1800px;
+    margin: 0 auto;
+  }
+
+  /* main landmark: keeps the flex layout while giving screen readers a target */
+  .content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  /* ---------- panel primitive (Textual-style titled border) ---------- */
+  .panel {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    min-height: 0;
+  }
+  .panel > .title {
+    position: absolute;
+    top: -9px;
+    left: 10px;
+    padding: 0 6px;
+    background: var(--surface);
+    color: var(--purple);
+    font-size: 11px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .panel > .title.bad { color: var(--red); }
+  .panel > .title.ok  { color: var(--green); }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 15px; font-weight: 700; letter-spacing: .04em;
+  }
+  .brand .mark { color: var(--purple); }
+  .brand .ver { color: var(--text-mute); font-weight: 400; font-size: 11px; }
+
+  .pulse {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 0 rgba(46,230,107,.6);
+    animation: pulse 2.4s infinite;
+  }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(46,230,107,.55); }
+    70%  { box-shadow: 0 0 0 8px rgba(46,230,107,0); }
+    100% { box-shadow: 0 0 0 0 rgba(46,230,107,0); }
+  }
+
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-hi);
+    border-radius: 2px;
+    color: var(--text-dim);
+    font-size: 11px;
+    letter-spacing: .04em;
+    white-space: nowrap;
+  }
+  .chip.ok    { color: var(--green);  border-color: #2b5f3d; }
+  .chip.warn  { color: var(--amber);  border-color: #6b5320; }
+  .chip.demo  { color: var(--orange); border-color: #6e4326; background: #2a1d15; }
+  .chip .k { color: var(--text-mute); }
+
+  .spacer { flex: 1 1 auto; }
+  .clock { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .clock b { color: var(--text); font-weight: 600; }
+
+  /* ---------- KPI strip ---------- */
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-hi);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 0;
+  }
+  .kpi .label {
+    color: var(--text-mute); font-size: 10px; letter-spacing: .12em; text-transform: uppercase;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .kpi .value {
+    font-size: 21px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .kpi .value.text { font-size: 14px; letter-spacing: -.01em; }
+  .kpi .sub { color: var(--text-mute); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi.crit { border-left-color: var(--red); }
+  .kpi.crit .value { color: var(--red); }
+  .kpi.warn { border-left-color: var(--amber); }
+  .kpi.warn .value { color: var(--amber); }
+  .kpi.ok   { border-left-color: var(--green); }
+  .kpi.ok .value { color: var(--green); }
+  .kpi.info { border-left-color: var(--cyan); }
+  .kpi.info .value { color: var(--cyan); }
+
+  /* ---------- charts row ---------- */
+  .charts {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr 1fr;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+  .charts .panel { padding: 14px 12px 10px; height: 130px; display: flex; flex-direction: column; }
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .chart-head .legend { display: flex; gap: 8px; flex-wrap: wrap; }
+  .lg { display: inline-flex; align-items: center; gap: 4px; color: var(--text-mute); font-size: 10px; }
+  .lg i { width: 8px; height: 8px; border-radius: 1px; display: inline-block; }
+  svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .axis { fill: var(--text-mute); font-size: 9px; font-family: var(--mono); }
+  .bars rect { transition: opacity .15s ease; }
+  .bars rect:hover { opacity: .75; }
+
+  .typebars { display: flex; flex-direction: column; justify-content: center; gap: 6px; height: 100%; }
+  .typebar { display: grid; grid-template-columns: 92px 1fr 30px; align-items: center; gap: 8px; font-size: 11px; }
+  .typebar .nm { color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .typebar .track { height: 8px; background: #26263a; border-radius: 2px; overflow: hidden; }
+  .typebar .fill { height: 100%; border-radius: 2px; }
+  .typebar .n { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+
+  /* ---------- workspace ---------- */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 8px;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .workspace > * { min-height: 0; }
+
+  /* filters */
+  .filters {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding: 14px 10px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .field {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border-hi);
+    border-radius: 2px;
+    padding: 3px 6px;
+    background: var(--surface-2);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .field label { color: var(--text-mute); letter-spacing: .06em; text-transform: uppercase; font-size: 10px; }
+  select, input[type="search"] {
+    background: transparent; border: 0; color: var(--text);
+    font-family: var(--mono); font-size: 11px; padding: 2px 0;
+  }
+  select { cursor: pointer; }
+  select:focus-visible, input[type="search"]:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+  option { background: var(--surface-2); color: var(--text); }
+  .search { flex: 1 1 200px; min-width: 170px; }
+  .search input { width: 100%; }
+  .btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border-hi);
+    color: var(--text-dim);
+    font-family: var(--mono); font-size: 11px;
+    padding: 4px 9px; border-radius: 2px; cursor: pointer;
+    transition: color .15s ease, border-color .15s ease, background .15s ease;
+  }
+  .btn:hover { color: var(--text); border-color: var(--purple-dim); background: #26263a; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .count { color: var(--text-mute); font-size: 10px; margin-left: auto; white-space: nowrap; }
+
+  /* alerts table */
+  .table-wrap { overflow: auto; flex: 1 1 auto; min-height: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  thead th {
+    position: sticky; top: 0; z-index: 1;
+    background: #232334;
+    color: var(--text-mute);
+    font-size: 10px; letter-spacing: .1em; text-transform: uppercase; font-weight: 600;
+    text-align: left; padding: 6px 8px;
+    border-bottom: 1px solid var(--border-hi);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 5px 8px;
+    border-bottom: 1px solid #26263a;
+    white-space: nowrap;
+    color: var(--text-dim);
+  }
+  tbody td.t { color: var(--text); font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td { background: #232334; color: var(--text); }
+  tbody tr[aria-selected="true"] td {
+    background: var(--purple-dim);
+    color: #fff;
+  }
+  tbody tr[aria-selected="true"] td .sev { color: #fff; }
+  /* selected row: semantic colours drop below 4.5:1 on the purple fill */
+  tbody tr[aria-selected="true"] td .tag,
+  tbody tr[aria-selected="true"] td .conf,
+  tbody tr[aria-selected="true"] td .ai-yes,
+  tbody tr[aria-selected="true"] td .ai-no { color: #fff; }
+  tbody tr[aria-selected="true"] td.conf.hi,
+  tbody tr[aria-selected="true"] td.conf.mid { color: #fff; }
+  .sev { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 11px; }
+  .sev .g { font-size: 10px; }
+  .sev.critical { color: var(--red); }
+  .sev.high     { color: var(--amber); }
+  .sev.medium   { color: var(--cyan); }
+  .sev.low      { color: var(--text-mute); }
+  .tag {
+    display: inline-block; padding: 1px 5px; border-radius: 2px;
+    border: 1px solid currentColor; font-size: 10px; letter-spacing: .03em;
+  }
+  .ai-yes { color: var(--green); }
+  .ai-no  { color: var(--text-mute); }
+  .tag.deauth { color: var(--red); }
+  .tag.evil_twin { color: var(--purple); }
+  .tag.rogue_ap { color: var(--amber); }
+  .tag.beacon_flood { color: var(--red); }
+  .tag.scanning { color: var(--cyan); }
+  .tag.auth_anomaly { color: var(--orange); }
+  .conf { font-variant-numeric: tabular-nums; }
+  .conf.hi { color: var(--green); }
+  .conf.mid { color: var(--amber); }
+  .empty {
+    padding: 28px 16px; text-align: center; color: var(--text-mute); font-size: 12px;
+  }
+
+  /* ---------- detail ---------- */
+  .detail { display: flex; flex-direction: column; min-height: 0; }
+  .detail-head { padding: 16px 12px 10px; border-bottom: 1px solid var(--border); }
+  .detail-id { color: var(--text-mute); font-size: 10px; letter-spacing: .08em; }
+  .detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 3px 0 6px; }
+  .detail-title h2 { margin: 0; font-size: 15px; font-weight: 700; }
+  .detail-meta { display: flex; gap: 6px; flex-wrap: wrap; }
+  .detail-body { overflow-y: auto; overflow-x: hidden; padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .detail-body::-webkit-scrollbar { width: 8px; }
+  .detail-body::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+  .sec-title {
+    color: var(--purple); font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+    display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+  }
+  .sec-title::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+  dl.kv {
+    display: grid;
+    grid-template-columns: 70px minmax(0, 1fr) 70px minmax(0, 1fr);
+    gap: 2px 10px; margin: 0; font-size: 11px;
+  }
+  dl.kv dt { color: var(--text-mute); }
+  dl.kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .mono-dim { color: var(--text-dim); }
+
+  .bars2 { display: flex; flex-direction: column; gap: 5px; }
+  .bar2 { display: grid; grid-template-columns: 96px 1fr 46px; gap: 8px; align-items: center; font-size: 11px; }
+  .bar2 .track { height: 6px; background: #26263a; border-radius: 2px; overflow: hidden; }
+  .bar2 .fill { height: 100%; }
+  .bar2 .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+  .tab {
+    background: transparent; border: 1px solid transparent; border-bottom: 0;
+    color: var(--text-mute); font-family: var(--mono); font-size: 11px;
+    padding: 4px 10px; cursor: pointer; border-radius: 2px 2px 0 0;
+  }
+  .tab[aria-selected="true"] {
+    color: var(--text); background: var(--surface-2); border-color: var(--border);
+  }
+  .tab:hover { color: var(--text); }
+
+  .report { font-size: 12px; color: var(--text-dim); }
+  .report p { margin: 0 0 8px; }
+  .report ul { margin: 0 0 8px; padding-inline-start: 18px; }
+  .report li { margin-bottom: 4px; }
+  .report .lead { color: var(--text); }
+  .report .kvline { color: var(--text-mute); font-size: 11px; }
+
+  pre.json {
+    margin: 0; padding: 10px; background: #101018; border: 1px solid var(--border);
+    border-radius: 2px; color: #c9c9e0; font-size: 11px; overflow: auto; max-height: 300px;
+  }
+
+  .guard {
+    display: flex; gap: 8px; align-items: flex-start;
+    border: 1px solid #2b5f3d; background: #12241a; color: #bfe9cd;
+    padding: 7px 9px; border-radius: 2px; font-size: 11px;
+  }
+  .guard.bad { border-color: #6e2b2b; background: #241414; color: #f3c6c6; }
+  .guard .ic { color: var(--green); }
+  .guard.bad .ic { color: var(--red); }
+
+  .actions { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-dim); }
+  .actions li { margin-bottom: 2px; }
+
+  mark {
+    background: #4a3d12; color: #ffe9a8; padding: 0 2px; border-radius: 2px;
+  }
+
+  /* ---------- footer keys ---------- */
+  .keybar {
+    display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+    padding: 5px 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text-mute);
+    font-size: 11px;
+  }
+  kbd {
+    display: inline-block; min-width: 16px; text-align: center;
+    background: #2b2b3d; border: 1px solid var(--border-hi); border-bottom-width: 2px;
+    border-radius: 2px; padding: 0 4px; color: var(--text); font-family: var(--mono); font-size: 10px;
+  }
+  .keybar .hint { color: var(--text-dim); }
+
+  /* demo banner */
+  .demo-strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    border: 1px dashed #6e4326; background: #241a13;
+    color: #ffcfae; padding: 3px 10px; border-radius: var(--radius);
+    font-size: 11px;
+  }
+  .demo-strip b { color: #ffb37f; letter-spacing: .06em; }
+
+  /* capture control */
+  .control {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    border: 1px solid var(--line); background: var(--panel);
+    padding: 6px 10px; border-radius: var(--radius);
+    font-size: 12px;
+  }
+  .control .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #6b7280; display: inline-block;
+  }
+  .control .dot.on { background: #34d399; box-shadow: 0 0 8px #34d39988; }
+  .control .dot.off { background: #f87171; }
+  .control .meta { color: var(--muted); font-size: 11px; }
+  .control .grow { flex: 1; }
+  .control input {
+    background: #0f141b; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 3px 8px; font-size: 11px; width: 190px;
+  }
+  .control button {
+    background: #1f2a37; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 10px; font-size: 11px; cursor: pointer;
+  }
+  .control button:hover:not(:disabled) { border-color: #4b5563; background: #263241; }
+  .control button.primary { background: #14532d; border-color: #166534; }
+  .control button.danger { background: #4c1d1d; border-color: #7f1d1d; }
+  .control button:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 1180px) {
+    .charts { grid-template-columns: 1.4fr 1fr; }
+    .charts .panel:nth-child(3) { display: none; }
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 900px) {
+    .workspace { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
+    .charts { grid-template-columns: 1fr; }
+    .charts .panel:nth-child(2) { display: none; }
+    .detail { max-height: 55vh; }
+    body { font-size: 13px; }
+  }
+  @media (max-width: 560px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .charts .panel { height: 130px; }
+    .app { padding: 6px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ================= top bar ================= -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse" aria-hidden="true"></span>
+      <span class="mark">wids</span>-ai
+      <span class="ver">v0.1.0</span>
+    </div>
+    <div class="chips">
+      <span class="chip"><span class="k">IFACE</span> <span id="chip-iface">none</span></span>
+      <span class="chip warn"><span class="k">MODE</span> <span id="chip-mode">off</span></span>
+      <span class="chip ok"><span class="k">DETECTOR</span> <span id="chip-detector">idle</span></span>
+      <span class="chip"><span class="k">LLM</span> <span id="chip-llm">offline</span></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="chips">
+      <span class="chip" id="data-chip">LOADING</span>
+    </div>
+    <div class="clock" aria-label="current time"><b id="clock">--:--:--</b> <span id="date"></span></div>
+  </header>
+
+  <!-- ================= data source notice ================= -->
+  <div class="demo-strip" role="note" id="demo-strip">
+    <b>جارٍ التحميل</b>
+    <span>— تُعرض التنبيهات المخزّنة في قاعدة SQLite فقط. لا توجد بيانات تصميمية.</span>
+  </div>
+
+  <!-- ================= capture control ================= -->
+  <section class="control" aria-label="Capture control">
+    <span class="dot" id="ctl-dot" aria-hidden="true"></span>
+    <b>Capture</b>
+    <span id="ctl-state">جارٍ الفحص…</span>
+    <span class="meta" id="ctl-meta"></span>
+    <span class="grow"></span>
+    <input id="ctl-token" type="password" placeholder="control token (اختياري)" autocomplete="off" />
+    <button id="ctl-start" class="primary">Start</button>
+    <button id="ctl-stop" class="danger">Stop</button>
+    <button id="ctl-restart">Restart</button>
+  </section>
+
+  <!-- ================= KPI strip ================= -->
+  <main class="content">
+  <section class="kpis" aria-label="Key indicators">
+    <div class="kpi crit">
+      <div class="label">Alerts / 24h</div>
+      <div class="value" id="kpi-total">—</div>
+      <div class="sub">من إجمالي الأرشيف</div>
+    </div>
+    <div class="kpi crit">
+      <div class="label">Critical</div>
+      <div class="value" id="kpi-critical">—</div>
+      <div class="sub">يحتاج مراجعة فورية</div>
+    </div>
+    <div class="kpi warn">
+      <div class="label">Affected SSIDs</div>
+      <div class="value" id="kpi-ssids">—</div>
+      <div class="sub">شبكات ظهرت في تنبيه</div>
+    </div>
+    <div class="kpi info">
+      <div class="label">Top type</div>
+      <div class="value text" id="kpi-top">—</div>
+      <div class="sub" id="kpi-top-sub">الأكثر تكرارًا</div>
+    </div>
+    <div class="kpi ok">
+      <div class="label">AI reports</div>
+      <div class="value" id="kpi-ai">—</div>
+      <div class="sub" id="kpi-ai-sub">تم التحقق من الأدلة</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Median confidence</div>
+      <div class="value" id="kpi-conf">—</div>
+      <div class="sub">احتمال الموديل ≠ إثبات</div>
+    </div>
+  </section>
+
+  <!-- ================= charts ================= -->
+  <section class="charts" aria-label="Trends">
+    <div class="panel">
+      <span class="title">Alerts / hour — last 24h</span>
+      <div class="chart-head">
+        <span class="legend">
+          <span class="lg"><i class="sev-dot" style="background:var(--red)"></i>critical</span>
+          <span class="lg"><i style="background:var(--amber)"></i>high</span>
+          <span class="lg"><i style="background:var(--cyan)"></i>medium</span>
+        </span>
+        <span class="lg" id="chart-peak">—</span>
+      </div>
+      <svg id="timeline" viewBox="0 0 640 84" preserveAspectRatio="none" role="img" aria-labelledby="tlTitle tlDesc">
+        <title id="tlTitle">Alerts per hour over the last 24 hours</title>
+        <desc id="tlDesc">Bar chart of real alert counts by hour over the last 24 hours.</desc>
+      </svg>
+    </div>
+
+    <div class="panel">
+      <span class="title">Alert frames per window</span>
+      <div class="chart-head">
+        <span class="legend">
+          <span class="lg"><i style="background:var(--red)"></i>deauth</span>
+          <span class="lg"><i style="background:var(--cyan)"></i>other</span>
+        </span>
+      </div>
+      <svg id="rates" viewBox="0 0 320 84" preserveAspectRatio="none" role="img" aria-labelledby="rtTitle rtDesc">
+        <title id="rtTitle">Detected attack frames per alert window</title>
+        <desc id="rtDesc">Frames behind each of the most recent real alerts, oldest to newest.</desc>
+      </svg>
+    </div>
+
+    <div class="panel">
+      <span class="title">By attack type</span>
+      <div class="typebars" id="typebars"></div>
+    </div>
+  </section>
+
+  <!-- ================= workspace ================= -->
+  <section class="workspace">
+
+    <!-- alerts -->
+    <div class="panel alerts-panel" style="display:flex;flex-direction:column">
+      <span class="title">Alerts</span>
+
+      <div class="filters">
+        <div class="field">
+          <label for="f-sev">SEV</label>
+          <select id="f-sev">
+            <option value="">all</option>
+            <option value="critical">critical</option>
+            <option value="high">high</option>
+            <option value="medium">medium</option>
+            <option value="low">low</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-type">TYPE</label>
+          <select id="f-type">
+            <option value="">all</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-time">TIME</label>
+          <select id="f-time">
+            <option value="all">all</option>
+            <option value="1">last 1h</option>
+            <option value="6">last 6h</option>
+            <option value="24" selected>last 24h</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-replay">SOURCE</label>
+          <select id="f-replay">
+            <option value="live" selected>live only</option>
+            <option value="all">live + replay</option>
+          </select>
+        </div>
+        <div class="field search">
+          <label for="f-q" class="sr-only" style="position:absolute;left:-9999px">Search</label>
+          <input id="f-q" type="search" placeholder="filter by ssid / bssid / mac…" autocomplete="off" />
+        </div>
+        <button class="btn" id="f-reset" type="button">clear</button>
+        <span class="count" id="f-count" aria-live="polite">—</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only" style="position:absolute;left:-9999px">Alerts list</caption>
+          <thead>
+            <tr>
+              <th scope="col">time</th>
+              <th scope="col">severity</th>
+              <th scope="col">type</th>
+              <th scope="col">ssid</th>
+              <th scope="col">bssid</th>
+              <th scope="col">frames</th>
+              <th scope="col">conf</th>
+              <th scope="col">ai</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="empty" hidden>
+        لا توجد تنبيهات مطابقة للفلتر الحالي.
+      </div>
+    </div>
+
+    <!-- incidents -->
+    <div class="panel" aria-label="Incidents">
+      <span class="title">Incidents</span>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only" style="position:absolute;left:-9999px">Correlated incidents</caption>
+          <thead>
+            <tr>
+              <th scope="col">start</th>
+              <th scope="col">severity</th>
+              <th scope="col">types</th>
+              <th scope="col">bssid</th>
+              <th scope="col">alerts</th>
+              <th scope="col">frames</th>
+            </tr>
+          </thead>
+          <tbody id="incident-rows"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="incident-empty" hidden>لا توجد حوادث.</div>
+    </div>
+
+    <!-- detail -->
+    <aside class="panel detail" aria-label="Alert details">
+      <span class="title">Detail</span>
+      <div class="detail-head">
+        <div class="detail-id" id="d-id">—</div>
+        <div class="detail-title">
+          <h2 id="d-type">—</h2>
+          <span class="sev" id="d-sev"></span>
+        </div>
+        <div class="detail-meta">
+          <span class="chip" id="d-time">—</span>
+          <span class="chip" id="d-source">—</span>
+        </div>
+      </div>
+
+      <div class="detail-body" id="d-body">
+        <div>
+          <div class="sec-title">Evidence</div>
+          <dl class="kv" id="d-kv"></dl>
+        </div>
+
+        <div>
+          <div class="sec-title">Detection</div>
+          <div class="bars2" id="d-bars"></div>
+          <div class="kvline" id="d-note" style="color:var(--text-mute);font-size:11px;margin-top:6px"></div>
+        </div>
+
+        <div>
+          <div class="sec-title">AI analyst</div>
+          <div class="tabs" role="tablist" aria-label="AI report format">
+            <button class="tab" role="tab" id="tab-en" aria-selected="true" aria-controls="p-en" type="button">English</button>
+            <button class="tab" role="tab" id="tab-js" aria-selected="false" aria-controls="p-js" type="button">JSON</button>
+          </div>
+          <div id="p-en" role="tabpanel" aria-labelledby="tab-en" class="report"></div>
+          <div id="p-js" role="tabpanel" aria-labelledby="tab-js" hidden><pre class="json" id="json-out"></pre></div>
+        </div>
+
+        <div class="guard" id="guard">
+          <span class="ic" aria-hidden="true">✔</span>
+          <span id="guard-text">كل عناوين MAC/BSSID في التقرير موجودة في الأدلة الأصلية.</span>
+        </div>
+
+        <div>
+          <div class="sec-title">Recommended actions</div>
+          <ul class="actions" id="d-actions"></ul>
+        </div>
+      </div>
+    </aside>
+  </section>
+  </main>
+
+  <!-- ================= footer ================= -->
+  <footer class="keybar">
+    <span><kbd>j</kbd><kbd>k</kbd> <span class="hint">move</span></span>
+    <span><kbd>↵</kbd> <span class="hint">open</span></span>
+    <span><kbd>/</kbd> <span class="hint">filter</span></span>
+    <span><kbd>r</kbd> <span class="hint">clear filters</span></span>
+    <span><kbd>1</kbd><kbd>2</kbd> <span class="hint">EN / JSON</span></span>
+    <span><kbd>Esc</kbd> <span class="hint">close focus</span></span>
+    <span class="spacer"></span>
+    <span class="hint" id="build-note">read-only UI · no live capture · v0.1.0</span>
+  </footer>
+</div>
+
+<script>
+/* ============================================================
+   TYPE METADATA
+   Labels and colours only. Alerts come from /api/alerts; no
+   fixture rows are embedded in this page.
+   ============================================================ */
+const TYPES = {
+  deauth:        { label: "Deauthentication", ar: "إلغاء مصادقة", color: "var(--red)" },
+  evil_twin:     { label: "Evil Twin",        ar: "توأم خبيث",     color: "var(--purple)" },
+  rogue_ap:      { label: "Rogue AP",         ar: "نقطة وصول دخيلة", color: "var(--amber)" },
+  beacon_flood:  { label: "Beacon Flood",     ar: "إغراق البيكونات", color: "var(--red)" },
+  scanning:      { label: "Wi-Fi Scanning",   ar: "مسح شبكات مشبوه", color: "var(--cyan)" },
+  auth_anomaly:  { label: "Auth Anomaly",     ar: "شذوذ مصادقة",   color: "var(--orange)" }
+};
+
+let HOURS = Array(24).fill(0);
+
+let ALERTS = [];
+let RAW = [];
+</script>
+
+<script>
+/* ============================ helpers ============================ */
+const $ = (sel) => document.querySelector(sel);
+const pad = (n) => String(n).padStart(2, "0");
+
+function clockTime(iso) {
+  const d = new Date(iso);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function shortDate(iso) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* TShark stores an absent SSID as "<MISSING>" and a non-UTF-8 one as hex.
+   Convert both here so every view shows the network name, and label a
+   genuinely hidden network instead of showing a transport placeholder. */
+const PLACEHOLDER_SSIDS = new Set(["", "<missing>", "<none>", "missing", "nan", "none", "null", "-"]);
+function normalizeSsid(value) {
+  if (value == null) return null;
+  const text = String(value);
+  if (PLACEHOLDER_SSIDS.has(text.trim().toLowerCase())) return null;
+  if (text.length >= 8 && text.length % 2 === 0 && /^[0-9a-f]+$/i.test(text)) {
+    try {
+      const bytes = Uint8Array.from(text.match(/../g).map((pair) => parseInt(pair, 16)));
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\0+$/, "");
+      if (!decoded) return null; // zero-length / NUL-padded: a hidden network
+      if (/^[^\x00-\x1f\x7f]+$/.test(decoded)) return decoded.slice(0, 32);
+    } catch (_) {
+      // Not UTF-8: keep the literal value instead of guessing a name.
+    }
+  }
+  return text.slice(0, 32) || null;
+}
+const HIDDEN_SSID = "Hidden network";
+
+const SEV_GLYPH = { critical: "▲", high: "▲", medium: "■", low: "▽" };
+const SEV_AR = { critical: "حرج", high: "مرتفع", medium: "متوسط", low: "منخفض" };
+
+/* ============================ clock ============================ */
+function tickClock() {
+  const now = new Date();
+  $("#clock").textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  $("#date").textContent = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+tickClock();
+setInterval(tickClock, 1000);
+
+/* ============================ KPIs ============================ */
+function renderKpis() {
+  const total = HOURS.reduce((a, b) => a + b, 0);
+  const critical = ALERTS.filter((a) => a.severity === "critical").length;
+  const ssids = new Set(ALERTS.map((a) => a.ssid).filter((s) => s && s !== "—"));
+  const counts = {};
+  ALERTS.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1; });
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  const withAi = ALERTS.filter((a) => a.ai).length;
+  const confs = ALERTS.map((a) => a.conf).sort((a, b) => a - b);
+  const median = confs.length
+    ? (confs.length % 2
+        ? confs[(confs.length - 1) / 2]
+        : (confs[confs.length / 2 - 1] + confs[confs.length / 2]) / 2)
+    : null;
+
+  $("#kpi-total").textContent = total;
+  $("#kpi-critical").textContent = critical;
+  $("#kpi-ssids").textContent = ssids.size;
+  $("#kpi-top").textContent = top ? TYPES[top[0]].label : "—";
+  $("#kpi-top-sub").textContent = top ? `${top[1]} alerts · ${TYPES[top[0]].ar}` : "لا توجد تنبيهات";
+  $("#kpi-ai").textContent = withAi;
+  $("#kpi-ai-sub").textContent = `${withAi} / ${ALERTS.length} loaded`;
+  $("#kpi-conf").textContent = median === null ? "—" : median.toFixed(2);
+}
+
+/* ============================ timeline ============================ */
+const SVG_NS = "http://www.w3.org/2000/svg";
+/* Draw into a group so the <title>/<desc> accessibility labels survive. */
+function drawSvg(svg, markup) {
+  let group = svg.querySelector("g.plot");
+  if (!group) {
+    group = document.createElementNS(SVG_NS, "g");
+    group.setAttribute("class", "plot");
+    svg.appendChild(group);
+  }
+  group.innerHTML = markup;
+}
+
+function renderTimeline() {
+  const svg = $("#timeline");
+  const W = 640, H = 84, padL = 22, padB = 14, padT = 4;
+  const max = Math.max(...HOURS, 1);
+  const barW = (W - padL - 4) / HOURS.length;
+
+  let out = `<line x1="${padL}" y1="${H - padB}" x2="${W}" y2="${H - padB}" stroke="#33334a" stroke-width="1"/>`;
+  HOURS.forEach((v, i) => {
+    const h = Math.round((v / max) * (H - padB - padT));
+    const x = padL + i * barW + 1;
+    const y = H - padB - h;
+    const color = v >= 6 ? "var(--red)" : v >= 3 ? "var(--amber)" : "var(--cyan)";
+    const hour = `${pad((new Date().getHours() - 23 + i + 48) % 24)}:00`;
+    out += `<rect x="${x.toFixed(1)}" y="${y}" width="${(barW - 2).toFixed(1)}" height="${h}" fill="${color}" rx="1"><title>${hour} — ${v} alerts</title></rect>`;
+    if (i % 4 === 0) {
+      out += `<text class="axis" x="${(x + 1).toFixed(1)}" y="${H - 3}">${pad((new Date().getHours() - 23 + i + 48) % 24)}</text>`;
+    }
+  });
+  out += `<text class="axis" x="0" y="${padT + 8}">${max}</text>`;
+  drawSvg(svg, out);
+  $("#chart-peak").textContent = `peak ${max}/h`;
+}
+
+/* ============================ rate sparkline ============================ */
+function renderRates() {
+  const recent = ALERTS.slice(0, 12).reverse();
+  const svg = $("#rates");
+  if (!recent.length) {
+    drawSvg(svg, `<text class="axis" x="8" y="46">no real alerts yet</text>`);
+    return;
+  }
+  const W = 320, H = 84, padL = 6, padB = 6;
+  const max = Math.max(...recent.map((a) => a.frames), 1);
+  const step = recent.length > 1 ? (W - padL - 4) / (recent.length - 1) : 0;
+  let out = "";
+  const points = recent.map((a, i) => {
+    const x = padL + i * step;
+    const y = H - padB - (a.frames / max) * (H - padB - 8);
+    return [x, y, a];
+  });
+  out += `<polyline fill="none" stroke="#33334a" stroke-width="1" points="${points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>`;
+  points.forEach(([x, y, a]) => {
+    const color = a.type === "deauth" ? "var(--red)" : "var(--cyan)";
+    out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="${color}"><title>${a.frames} frames · ${TYPES[a.type].label}</title></circle>`;
+  });
+  drawSvg(svg, out);
+}
+
+/* ============================ type bars ============================ */
+function renderTypes() {
+  const counts = {};
+  ALERTS.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1; });
+  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) {
+    $("#typebars").innerHTML = '<div style="color:var(--text-mute);font-size:12px">لا توجد تنبيهات حقيقية</div>';
+    return;
+  }
+  const max = Math.max(...Object.values(counts));
+  $("#typebars").innerHTML = rows.map(([key, n]) => `
+    <div class="typebar">
+      <span class="nm" title="${esc(TYPES[key].label)}">${esc(TYPES[key].label)}</span>
+      <span class="track"><span class="fill" style="width:${(n / max) * 100}%;background:${TYPES[key].color}"></span></span>
+      <span class="n">${n}</span>
+    </div>`).join("");
+}
+
+/* ============================ filters + table ============================ */
+const state = { sev: "", type: "", time: "24", q: "", replay: "live", selected: null };
+
+function populateTypeFilter() {
+  const sel = $("#f-type");
+  Object.entries(TYPES).forEach(([key, meta]) => {
+    const opt = document.createElement("option");
+    opt.value = key;
+    opt.textContent = meta.label;
+    sel.appendChild(opt);
+  });
+}
+
+function matches(alert) {
+  if (state.sev && alert.severity !== state.sev) return false;
+  if (state.type && alert.type !== state.type) return false;
+  if (state.q) {
+    const needle = state.q.toLowerCase();
+    const t = TYPES[alert.type];
+    const hay = `${alert.ssid} ${alert.bssid} ${alert.src} ${alert.dst} ${alert.id} ${t.label} ${t.ar}`.toLowerCase();
+    if (!hay.includes(needle)) return false;
+  }
+  if (state.time !== "all") {
+    const hours = Number(state.time);
+    const ageH = (Date.now() - new Date(alert.ts).getTime()) / 36e5;
+    if (ageH > hours) return false;
+  }
+  return true;
+}
+
+function renderRows() {
+  const visible = ALERTS.filter(matches);
+  const tbody = $("#rows");
+  tbody.innerHTML = visible.map((a) => {
+    const t = TYPES[a.type];
+    const confClass = a.conf >= 0.8 ? "hi" : a.conf >= 0.6 ? "mid" : "";
+    const selected = a.id === state.selected;
+    return `<tr tabindex="0" role="row" data-id="${a.id}" aria-selected="${selected}">
+      <td class="t">${clockTime(a.ts)}</td>
+      <td><span class="sev ${a.severity}"><span class="g" aria-hidden="true">${SEV_GLYPH[a.severity]}</span>${a.severity}</span></td>
+      <td><span class="tag ${a.type}">${esc(t.label)}</span></td>
+      <td>${esc(a.ssid)}</td>
+      <td class="mono-dim">${esc(a.bssid)}</td>
+      <td class="conf">${a.frames}</td>
+      <td class="conf ${confClass}">${a.conf.toFixed(2)}</td>
+      <td>${a.ai ? '<span class="ai-yes" title="AI report available">✔</span>' : '<span class="mono-dim" title="No AI report yet">—</span>'}</td>
+    </tr>`;
+  }).join("");
+
+  $("#empty").hidden = visible.length > 0;
+  $("#f-count").textContent = `${visible.length} / ${ALERTS.length} shown · ${HOURS.reduce((a, b) => a + b, 0)} in last 24h`;
+
+  tbody.querySelectorAll("tr").forEach((row) => {
+    row.addEventListener("click", () => selectAlert(row.dataset.id, false));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectAlert(row.dataset.id, false);
+      }
+    });
+  });
+
+  const stillVisible = visible.some((a) => a.id === state.selected);
+  if (!stillVisible && visible.length) selectAlert(visible[0].id, true);
+}
+
+/* ============================ detail ============================ */
+function selectAlert(id, keepFocus) {
+  const alert = ALERTS.find((a) => a.id === id);
+  if (!alert) return;
+  state.selected = id;
+  document.querySelectorAll("#rows tr").forEach((row) => {
+    row.setAttribute("aria-selected", String(row.dataset.id === id));
+  });
+
+  const t = TYPES[alert.type];
+  $("#d-id").textContent = `${alert.id} · ${shortDate(alert.ts)} ${clockTime(alert.ts)}`;
+  $("#d-type").textContent = `${t.label} · ${t.ar}`;
+  $("#d-sev").className = `sev ${alert.severity}`;
+  $("#d-sev").innerHTML = `<span class="g" aria-hidden="true">${SEV_GLYPH[alert.severity]}</span>${alert.severity} (${SEV_AR[alert.severity]})`;
+  $("#d-time").textContent = `window ${alert.window_s}s`;
+  $("#d-source").innerHTML = `<span style="color:var(--text-mute)">MODEL</span> ${esc(alert.model)}`;
+
+  const rows = [
+    ["SSID", alert.ssid],
+    ["BSSID", alert.bssid],
+    ["Channel", alert.channel],
+    ["RSSI", `${alert.rssi} dBm`],
+    ["Source", alert.src],
+    ["Destination", alert.dst],
+    ["Frames", `${alert.frames} / ${alert.window_s}s`]
+  ];
+  $("#d-kv").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd class="${k === "BSSID" || k === "Source" || k === "Destination" ? "mono-dim" : ""}">${esc(v)}</dd>`).join("");
+
+  $("#d-bars").innerHTML = `
+    <div class="bar2">
+      <span style="color:var(--text-mute)">model prob</span>
+      <span class="track"><span class="fill" style="width:${alert.conf * 100}%;background:${alert.conf >= 0.8 ? "var(--green)" : alert.conf >= 0.6 ? "var(--amber)" : "var(--text-mute)"}"></span></span>
+      <span class="v">${alert.conf.toFixed(2)}</span>
+    </div>`;
+  $("#d-note").textContent = `rule: ${alert.rule} · prob is a model score, not proof`;
+  $("#d-body").scrollTop = 0;
+
+  const en = alert.ai && alert.ai.en;
+  $("#p-en").innerHTML = en
+    ? `
+    <p class="lead">${esc(en.summary)}</p>
+    <p class="kvline">Why</p>
+    <ul>${en.why.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
+    <p class="kvline">Limits</p>
+    <ul>${en.limits.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
+    <p class="kvline" style="margin-top:6px">Model confidence ${(alert.ai.confidence ?? alert.conf).toFixed(2)} — a probability, not proof.</p>`
+    : `
+    <p class="lead">No AI report has been generated for this alert yet.</p>
+    <p class="kvline">Why</p>
+    <ul><li>Detection rule fired: ${esc(alert.rule)}.</li><li>Model score ${alert.conf.toFixed(2)} — below the report threshold or analysis not run.</li></ul>
+    <p class="kvline">How to generate one</p>
+    <ul><li><code>POST /api/alerts/${esc(alert.id)}/analyze</code> runs the local analyst and stores a report.</li></ul>
+    <p class="kvline" style="margin-top:6px">A rule hit and a model score are not proof.</p>`;
+
+  const payload = {
+    alert_id: alert.id,
+    timestamp: alert.ts,
+    attack_type: alert.type,
+    severity: alert.severity,
+    evidence: {
+      ssid: alert.ssid,
+      bssid: alert.bssid,
+      channel: alert.channel,
+      rssi_dbm: alert.rssi,
+      source_mac: alert.src,
+      destination_mac: alert.dst,
+      frames: alert.frames,
+      window_seconds: alert.window_s
+    },
+    detection: { rule: alert.rule, model: alert.model, probability: alert.conf },
+    summary_en: en ? en.summary : null,
+    evidence_verified: alert.verified,
+    disclaimer: "probability is not proof"
+  };
+  $("#json-out").textContent = JSON.stringify(payload, null, 2);
+
+  $("#guard").className = alert.verified ? "guard" : "guard bad";
+  $("#guard .ic").textContent = alert.verified ? "✔" : "!";
+  $("#guard-text").textContent = alert.verified
+    ? "كل عناوين MAC/BSSID في التقرير موجودة في الأدلة الأصلية (تحقق آلي بعد التوليد)."
+    : "تحذير: التقرير يحتوي عنوانًا غير موجود في الأدلة — تم رفض المخرجات وإعادة التوليد.";
+
+  const actions = alert.severity === "critical"
+    ? ["عزل/تعليق BSSID المشتبه به مؤقتًا في وحدة التحكم.", "تسجيل الأدلة (pcap + سجل التنبيه) قبل أي تغيير.", "مراجعة يدوية: مقارنة البصمة والموقع الفيزيائي."]
+    : alert.severity === "high"
+      ? ["مراجعة التنبيه خلال ساعة العمل الحالية.", "مقارنة BSSID مع جرد الأجهزة المعتمد."]
+      : ["مراقبة التكرار خلال 24 ساعة.", "لا إجراء فوري مطلوب."];
+  $("#d-actions").innerHTML = actions.map((a) => `<li>${esc(a)}</li>`).join("");
+
+  if (keepFocus) return;
+  setTab("en");
+}
+
+/* ============================ tabs ============================ */
+function setTab(name) {
+  const map = { en: ["p-en", "tab-en"], js: ["p-js", "tab-js"] };
+  Object.entries(map).forEach(([key, [panel, tab]]) => {
+    const active = key === name;
+    $("#" + panel).hidden = !active;
+    $("#" + tab).setAttribute("aria-selected", String(active));
+  });
+}
+["en", "js"].forEach((name) => {
+  $("#tab-" + name).addEventListener("click", () => setTab(name));
+});
+
+/* ============================ events ============================ */
+$("#f-sev").addEventListener("change", (e) => { state.sev = e.target.value; renderRows(); });
+$("#f-type").addEventListener("change", (e) => { state.type = e.target.value; renderRows(); });
+$("#f-time").addEventListener("change", (e) => { state.time = e.target.value; renderRows(); });
+$("#f-replay").addEventListener("change", (e) => {
+  state.replay = e.target.value;
+  applySourceFilter();
+  renderAll();
+});
+$("#f-q").addEventListener("input", (e) => { state.q = e.target.value.trim(); renderRows(); });
+$("#f-reset").addEventListener("click", resetFilters);
+
+function resetFilters() {
+  state.sev = ""; state.type = ""; state.time = "24"; state.q = "";
+  $("#f-sev").value = ""; $("#f-type").value = ""; $("#f-time").value = "24"; $("#f-q").value = "";
+  renderRows();
+}
+
+document.addEventListener("keydown", (event) => {
+  const tag = (event.target.tagName || "").toLowerCase();
+  const typing = tag === "input" || tag === "select" || tag === "textarea";
+
+  if (event.key === "/" && !typing) {
+    event.preventDefault();
+    $("#f-q").focus();
+    return;
+  }
+  if (event.key === "Escape") {
+    if (typing) { event.target.blur(); }
+    return;
+  }
+  if (typing) return;
+
+  if (event.key === "1") setTab("en");
+  if (event.key === "2") setTab("js");
+  if (event.key.toLowerCase() === "r") { resetFilters(); return; }
+
+  if (event.key === "j" || event.key === "k" || event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const visible = ALERTS.filter(matches);
+    if (!visible.length) return;
+    event.preventDefault();
+    const index = visible.findIndex((a) => a.id === state.selected);
+    const delta = (event.key === "j" || event.key === "ArrowDown") ? 1 : -1;
+    const next = visible[Math.min(Math.max(index + delta, 0), visible.length - 1)];
+    selectAlert(next.id, false);
+    const row = document.querySelector(`#rows tr[data-id="${next.id}"]`);
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
+});
+
+/* ============================ data source ============================ */
+/* The dashboard is a static file, so it talks to the local API by default.
+   Override with ?api=http://host:port when the server runs elsewhere. */
+const API_BASE = new URLSearchParams(location.search).get("api")
+  || (location.protocol.startsWith("http") ? location.origin : "http://127.0.0.1:8000");
+
+function mapApiAlert(item) {
+  const ai = item.ai
+    ? {
+        en: item.ai.en,
+        generated_by: item.ai.generated_by,
+        model: item.ai.model,
+        verified: item.ai.verified,
+        notes: item.ai.notes,
+        confidence: item.conf,
+      }
+    : null;
+  return {
+    id: item.id,
+    ts: item.ts,
+    type: item.type,
+    severity: item.severity,
+    ssid: normalizeSsid(item.ssid) || HIDDEN_SSID,
+    bssid: item.bssid,
+    channel: item.channel ?? "—",
+    rssi: item.rssi ?? "—",
+    src: item.src || "—",
+    dst: item.dst || "—",
+    frames: item.frames,
+    window_s: item.window_s,
+    conf: item.conf,
+    rule: item.rule,
+    model: item.model,
+    source: item.source,
+    verified: item.verified,
+    ai,
+  };
+}
+
+function hoursFromAlerts(list) {
+  const buckets = Array(24).fill(0);
+  const now = Date.now();
+  list.forEach((alert) => {
+    const hoursAgo = Math.floor((now - new Date(alert.ts).getTime()) / 36e5);
+    if (hoursAgo >= 0 && hoursAgo < 24) buckets[23 - hoursAgo] += 1;
+  });
+  return buckets;
+}
+
+function applySourceFilter() {
+  ALERTS = state.replay === "all" ? RAW.slice() : RAW.filter((alert) => alert.source === "live");
+  HOURS = hoursFromAlerts(ALERTS);
+  // Replay alerts carry their capture timestamps (AWID3 is from 2020). Showing
+  // an empty "last 24 h" table would look like a broken dashboard, so fall back
+  // to the full archive and say so through the time filter itself.
+  const hasRecent = ALERTS.some((a) => Date.now() - new Date(a.ts).getTime() <= 24 * 36e5);
+  if (!hasRecent && ALERTS.length) {
+    state.time = "all";
+    const timeSelect = $("#f-time");
+    if (timeSelect) timeSelect.value = "all";
+  }
+  setDataSource(ALERTS, RAW);
+}
+
+function setDataSource(list, all) {
+  const chip = $("#data-chip");
+  const strip = $("#demo-strip");
+  const hiddenReplay = (all || []).filter((alert) => alert.source === "replay").length;
+  if (!list.length) {
+    chip.className = "chip demo";
+    if (hiddenReplay && state.replay !== "all") {
+      chip.textContent = "API · NO LIVE";
+      strip.innerHTML = `<b>لا يوجد التقاط مباشر</b><span> — توجد ${hiddenReplay} تنبيهات replay محفوظة ومخفية. غيّر SOURCE إلى <code>live + replay</code> لعرضها. لا تُعرض أي بيانات تجريبية.</span>`;
+    } else {
+      chip.textContent = "API · NO ALERTS";
+      strip.innerHTML = "<b>لا توجد تنبيهات حقيقية</b><span> — قاعدة البيانات لا تحتوي تنبيهات. شغّل المراقبة من زر Start. لا تُعرض أي بيانات تجريبية.</span>";
+    }
+    return;
+  }
+  const hasLive = list.some((alert) => alert.source === "live");
+  chip.className = "chip ok";
+  chip.textContent = hasLive ? "API LIVE" : "API · REPLAY";
+  strip.innerHTML = hasLive
+    ? "<b>بيانات حقيقية</b><span> — تنبيهات من التقاط مباشر (<code>source=live</code>). النسبة احتمال وليست دليلًا.</span>"
+    : "<b>كشف حقيقي على بيانات مسجّلة</b><span> — كل الصفوف <code>source=replay</code> من PCAP حقيقي. النسبة احتمال وليست دليلًا.</span>";
+}
+
+async function loadFromApi() {
+  try {
+    const response = await fetch(`${API_BASE}/api/alerts?limit=200`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const page = await response.json();
+    const real = Array.isArray(page.items)
+      ? page.items.filter((item) => item.source !== "demo")
+      : [];
+    RAW = real
+      .map(mapApiAlert)
+      .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    applySourceFilter();
+    return true;
+  } catch (error) {
+    console.warn("API unavailable:", error.message);
+    RAW = [];
+    ALERTS = [];
+    HOURS = Array(24).fill(0);
+    $("#data-chip").className = "chip demo";
+    $("#data-chip").textContent = "API OFFLINE";
+    $("#demo-strip").innerHTML = "<b>لا توجد بيانات</b><span> — تعذّر الوصول إلى الـ API. لا تُعرض أي بيانات بديلة أو تجريبية. شغّل الخادم ثم أعد التحميل.</span>";
+    return false;
+  }
+}
+
+/* ===================== capture control ===================== */
+const CONTROL_TOKEN_KEY = "wids-control-token";
+let controlBusy = false;
+
+function setControlState(status) {
+  const dot = $("#ctl-dot");
+  const state = $("#ctl-state");
+  const meta = $("#ctl-meta");
+  if (!status) {
+    dot.className = "dot";
+    state.textContent = "API غير متاح";
+    meta.textContent = "";
+    return;
+  }
+  dot.className = "dot " + (status.active ? "on" : status.available ? "off" : "");
+  state.textContent = status.active ? "تعمل" : status.available ? "متوقفة" : "غير متاحة";
+  const bits = [status.service, status.iface];
+  if (status.channel) bits.push(`ch ${status.channel}`);
+  bits.push(`AI ${status.ai_ready ? "جاهز" : "غير متاح"}`);
+  if (status.detail) bits.push(status.detail);
+  meta.textContent = bits.join(" · ");
+
+  $("#chip-iface").textContent = status.iface;
+  $("#chip-mode").textContent = status.active ? "live" : "off";
+  $("#chip-detector").textContent = status.active ? "running" : "idle";
+  $("#chip-llm").textContent = status.ai_ready ? "online" : "offline";
+}
+
+async function refreshControl() {
+  try {
+    const response = await fetch(`${API_BASE}/api/control/status`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    setControlState(await response.json());
+  } catch (error) {
+    setControlState(null);
+  }
+}
+
+async function controlAction(action) {
+  if (controlBusy) return;
+  controlBusy = true;
+  const buttons = ["#ctl-start", "#ctl-stop", "#ctl-restart"].map($);
+  buttons.forEach((button) => { button.disabled = true; });
+  const token = $("#ctl-token").value.trim();
+  const headers = token ? { "X-WIDS-Token": token } : {};
+  try {
+    const response = await fetch(`${API_BASE}/api/control/${action}`, { method: "POST", headers });
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      $("#ctl-meta").textContent = "التوكن مطلوب أو غير صحيح — اكتب WIDS_CONTROL_TOKEN";
+      $("#ctl-token").focus();
+      return;
+    }
+    if (!response.ok) {
+      $("#ctl-meta").textContent = body.detail || `HTTP ${response.status}`;
+      return;
+    }
+    if (token) sessionStorage.setItem(CONTROL_TOKEN_KEY, token);
+    setControlState(body);
+  } catch (error) {
+    $("#ctl-meta").textContent = `تعذّر تنفيذ ${action}: ${error.message}`;
+  } finally {
+    controlBusy = false;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+function initControl() {
+  const saved = sessionStorage.getItem(CONTROL_TOKEN_KEY);
+  if (saved) $("#ctl-token").value = saved;
+  $("#ctl-start").addEventListener("click", () => controlAction("start"));
+  $("#ctl-stop").addEventListener("click", () => controlAction("stop"));
+  $("#ctl-restart").addEventListener("click", () => controlAction("restart"));
+  refreshControl();
+  setInterval(refreshControl, 5000);
+}
+
+/* ============================ boot ============================ */
+function renderAll() {
+  renderKpis();
+  renderTimeline();
+  renderRates();
+  renderTypes();
+  renderRows();
+  if (ALERTS.length) {
+    if (!ALERTS.some((alert) => alert.id === state.selected)) selectAlert(ALERTS[0].id, true);
+  } else {
+    state.selected = null;
+  }
+}
+
+async function loadIncidents() {
+  const body = document.getElementById("incident-rows");
+  const empty = document.getElementById("incident-empty");
+  if (!body || !empty) return;
+  try {
+    const response = await fetch(`${API_BASE}/api/incidents?gap_seconds=600`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    body.innerHTML = items
+      .map(
+        (item) => `<tr>
+        <td class="t">${new Date(item.start).toLocaleString()}</td>
+        <td>${item.severity}</td>
+        <td>${(item.types || []).join(", ")}</td>
+        <td>${item.bssid}</td>
+        <td>${item.alerts}</td>
+        <td>${item.frames}</td>
+      </tr>`,
+      )
+      .join("");
+    empty.hidden = items.length > 0;
+  } catch (error) {
+    console.warn("incidents unavailable:", error.message);
+    empty.hidden = false;
+  }
+}
+
+async function boot() {
+  populateTypeFilter();
+  await loadFromApi();
+  await loadIncidents();
+  setInterval(loadIncidents, 10000);
+  renderAll();
+  setTab("en");
+  initControl();
+}
+boot();
+</script>
+</body>
+</html>

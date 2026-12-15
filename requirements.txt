@@ -1,0 +1,40 @@
+# WIDS AI - Python dependencies (Python 3.13, Windows / Linux)
+# Install inside the project virtual environment only:
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# --- Web / API ---
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.8,<3.0
+pydantic-settings>=2.4,<3.0
+SQLAlchemy>=2.0,<3.0
+jinja2>=3.1,<4.0
+python-multipart>=0.0.9
+python-dotenv>=1.0,<2.0
+pyyaml>=6.0,<7.0
+
+# --- Detection engine (ML) ---
+numpy>=1.26,<3.0
+pandas>=2.2,<3.0
+scikit-learn>=1.5,<2.0
+joblib>=1.4,<2.0
+pyarrow>=17.0
+
+# --- Packet capture / PCAP analysis ---
+# scapy parses 802.11 frames from saved PCAP/PCAPNG with no system dependency.
+# pyshark is a thin wrapper over tshark (already installed: 4.6.8) and is optional at runtime.
+scapy>=2.6,<3.0
+pyshark>=0.6,<1.0
+
+# --- AI agent HTTP client ---
+httpx>=0.27,<1.0
+
+# --- Radar sensor (LD2420 over UART) ---
+# Only needed for live readings; the protocol layer and simulator are pure Python.
+pyserial>=3.5,<4.0
+
+# --- Tests ---
+pytest>=8.0,<9.0
+
+# NOTE: xgboost is intentionally NOT installed yet. It is evaluated only if the
+# Random Forest baseline on AWID shows a real gap and RAM allows it (~16 GB host).

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wids-ai"
+version = "0.1.0"
+description = "Passive Wi-Fi intrusion detection with an LLM analysis agent"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -q"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.setuptools]
+packages = [
+    "backend",
+    "backend.api",
+    "backend.database",
+    "backend.services",
+    "detection",
+    "ai_agent",
+    "capture",
+    "config",
+    "radar",
+]
