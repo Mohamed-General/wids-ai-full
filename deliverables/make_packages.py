@@ -44,8 +44,11 @@ AI_TASKS = {
         "src/backend/api/routes.py", "src/ai_agent/schemas.py"],
         "POST /api/alerts/{id}/analyze"),
     "ai-05": ("Event Correlation", "AI", [
-        "src/backend/services/correlation.py", "tests/test_correlation.py"],
-        "curl http://127.0.0.1:8000/api/incidents"),
+        "src/backend/services/correlation.py",
+        "src/backend/services/incident_analysis.py",
+        "tests/test_correlation.py", "tests/test_incident_analysis.py",
+        "dashboard/index.html (Incidents panel + Analyze incident)"],
+        "curl -X POST http://127.0.0.1:8000/api/incidents/analyze -H 'Content-Type: application/json' -d '{\"alert_ids\": [\"<id>\"]}'"),
     "ai-06": ("Evidence-based Recommendations", "AI", [
         "src/ai_agent/templates.py", "src/ai_agent/prompts.py"],
         "review the report limits section"),

@@ -25,6 +25,18 @@ class ReportOut(AnalysisReport):
     created_at: datetime | None = None
 
 
+class IncidentAnalyzeIn(BaseModel):
+    """The alerts of one incident, analysed as a single bundle."""
+
+    alert_ids: list[str] = Field(min_length=1, max_length=200)
+    use_model: bool = True
+
+
+class IncidentAnalyzeOut(BaseModel):
+    incident: dict
+    report: ReportOut
+
+
 class AlertOut(BaseModel):
     """The alert shape the dashboard renders."""
 

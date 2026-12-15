@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
@@ -12,9 +12,19 @@ from sqlalchemy.orm import Session
 from ai_agent.analyst import Analyst
 from ai_agent.ollama_client import OllamaClient
 from backend import notify
-from backend.schemas import AlertIn, AlertOut, HealthOut, PageOut, ReportOut, StatsOut
+from backend.schemas import (
+    AlertIn,
+    AlertOut,
+    HealthOut,
+    IncidentAnalyzeIn,
+    IncidentAnalyzeOut,
+    PageOut,
+    ReportOut,
+    StatsOut,
+)
 from backend.services import alerts as service
 from backend.services.correlation import build_incidents
+from backend.services.incident_analysis import analyze_incident, incident_summary
 from config.settings import get_settings
 
 router = APIRouter(prefix="/api", tags=["alerts"])
@@ -86,6 +96,26 @@ def list_incidents(
     items = [service.to_out(row).model_dump() for row in rows]
     incidents = build_incidents(items, gap_seconds=gap_seconds)
     return {"total": len(incidents), "items": [item.as_dict() for item in incidents]}
+
+
+@router.post("/incidents/analyze", response_model=IncidentAnalyzeOut)
+def analyze_incident_alerts(payload: IncidentAnalyzeIn, session: Session = Depends(get_session)) -> IncidentAnalyzeOut:
+    """Explain one incident once: all of its alerts become a single evidence bundle."""
+    alerts = service.get_alerts(session, payload.alert_ids)
+    if not alerts:
+        raise HTTPException(status_code=404, detail="none of the given alerts exist")
+
+    analyst = _build_analyst(payload.use_model)
+    try:
+        report = analyze_incident(alerts, analyst)
+    finally:
+        if analyst.llm is not None:
+            analyst.llm.close()
+
+    return IncidentAnalyzeOut(
+        incident=incident_summary(alerts),
+        report=ReportOut(**report.model_dump(), created_at=datetime.now(timezone.utc)),
+    )
 
 
 @router.post("/alerts", response_model=AlertOut, status_code=201)

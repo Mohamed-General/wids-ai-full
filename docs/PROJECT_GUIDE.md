@@ -55,11 +55,15 @@ wids-ai/
 | `GET /api/alerts/{id}` | تنبيه واحد |
 | `GET /api/alerts/{id}/report` | تقرير الـ AI |
 | `POST /api/alerts/{id}/analyze` | توليد التحليل |
+| `GET /api/incidents` | ربط التنبيهات إلى حوادث (نافذة `gap_seconds`) |
+| `POST /api/incidents/analyze` | تحليل حادثة كاملة مرة واحدة (`alert_ids`) |
 | `GET /api/control/status` | حالة الالتقاط |
 
 ## 5. الداشبورد
 
 `dashboard/index.html` — صفحة واحدة: جدول التنبيهات الحية، فلاتر، خرائط معدل الفريمات، تقرير الـ AI، وتصدير HTML.
+
+لوحة **Incidents** تحت Alerts تجمع التنبيهات المتقاربة على نفس الـ BSSID في حادثة واحدة (فجوة 10 دقائق). الضغط على صف حادثة يفتح نافذة فيها التفاصيل وزر **Analyze incident** اللي يبعت كل تنبيهات الحادثة للـ LLM مرة واحدة (`POST /api/incidents/analyze`) بدل طلب لكل تنبيه.
 
 ## 6. البيانات والإعدادات
 

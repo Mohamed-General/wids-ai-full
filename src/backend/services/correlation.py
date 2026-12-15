@@ -37,6 +37,7 @@ class Incident:
             "start": self.start.isoformat(),
             "end": self.end.isoformat(),
             "alerts": len(self.alert_ids),
+            "alert_ids": list(self.alert_ids),
             "types": list(self.types),
             "frames": self.frames,
             "severity": self.severity,

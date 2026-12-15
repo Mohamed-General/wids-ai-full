@@ -57,6 +57,18 @@ def get_alert(session: Session, alert_id: str) -> Alert | None:
     return session.get(Alert, alert_id, options=[joinedload(Alert.report)])
 
 
+def get_alerts(session: Session, alert_ids: list[str]) -> list[Alert]:
+    """Fetch several alerts by id, skipping ids that no longer exist."""
+    if not alert_ids:
+        return []
+    stmt = (
+        select(Alert)
+        .where(Alert.id.in_(alert_ids))
+        .options(joinedload(Alert.report))
+    )
+    return list(session.scalars(stmt).all())
+
+
 def list_alerts(
     session: Session,
     *,
